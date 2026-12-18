@@ -14,10 +14,19 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { BackupData, parseBackup } from './backup';
+import {
+  DEFAULT_TARGETS,
+  LEGACY_FOOD_NAMES,
+  LEGACY_TEMPLATE_NAMES,
+  PLAN_VERSION,
+  STARTER_FOODS,
+  STARTER_TEMPLATES,
+} from './starterData';
 
 const STORAGE_KEY = 'gym_tracker_v1';
 
 interface Store {
+  planVersion?: number;
   nextId: number;
   targets: UserTargets;
   templates: { id: number; name: string; notes: string }[];
@@ -46,55 +55,8 @@ function persist(): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
 }
 
-function seed(): Store {
-  const s: Store = {
-    nextId: 1,
-    targets: { dailyCalories: 2200, dailyProtein: 150 },
-    templates: [],
-    templateExercises: [],
-    sessions: [],
-    sets: [],
-    savedFoods: [],
-    foodLogs: [],
-  };
-
-  const starterTemplates = [
-    {
-      name: 'Push Day',
-      notes: 'Chest, shoulders, triceps',
-      exercises: [
-        { name: 'Barbell Bench Press', sets: 3, reps: 8 },
-        { name: 'Incline Dumbbell Press', sets: 3, reps: 10 },
-        { name: 'Overhead Press', sets: 3, reps: 8 },
-        { name: 'Lateral Raises', sets: 3, reps: 15 },
-        { name: 'Tricep Rope Pushdown', sets: 3, reps: 12 },
-      ],
-    },
-    {
-      name: 'Pull Day',
-      notes: 'Back, rear delts, biceps',
-      exercises: [
-        { name: 'Pull-Ups / Lat Pulldown', sets: 3, reps: 10 },
-        { name: 'Barbell Row', sets: 3, reps: 8 },
-        { name: 'Seated Cable Row', sets: 3, reps: 12 },
-        { name: 'Face Pulls', sets: 3, reps: 15 },
-        { name: 'Dumbbell Bicep Curl', sets: 3, reps: 12 },
-      ],
-    },
-    {
-      name: 'Leg Day',
-      notes: 'Quads, hamstrings, calves',
-      exercises: [
-        { name: 'Barbell Back Squat', sets: 3, reps: 8 },
-        { name: 'Romanian Deadlift', sets: 3, reps: 10 },
-        { name: 'Leg Press', sets: 3, reps: 12 },
-        { name: 'Leg Curl', sets: 3, reps: 12 },
-        { name: 'Standing Calf Raise', sets: 4, reps: 15 },
-      ],
-    },
-  ];
-
-  for (const tpl of starterTemplates) {
+function populateStarterPlan(s: Store): void {
+  for (const tpl of STARTER_TEMPLATES) {
     const tplId = newId(s);
     s.templates.push({ id: tplId, name: tpl.name, notes: tpl.notes });
     tpl.exercises.forEach((ex, i) => {
@@ -102,6 +64,7 @@ function seed(): Store {
         id: newId(s),
         template_id: tplId,
         name: ex.name,
+        cue: ex.cue,
         default_sets: ex.sets,
         default_reps: ex.reps,
         order_index: i,
@@ -109,14 +72,9 @@ function seed(): Store {
     });
   }
 
-  const starterFoods = [
-    { name: 'Whey Protein Shake (1 scoop)', cal: 120, p: 24, c: 3, f: 1, isMeal: false },
-    { name: 'Chicken Breast (150g cooked)', cal: 248, p: 46, c: 0, f: 5, isMeal: false },
-    { name: '3 Whole Eggs', cal: 210, p: 18, c: 2, f: 15, isMeal: false },
-    { name: 'Oats, Whey & Banana Bowl', cal: 460, p: 32, c: 64, f: 8, isMeal: true },
-    { name: 'Chicken & Rice Bowl', cal: 580, p: 50, c: 68, f: 10, isMeal: true },
-  ];
-  for (const f of starterFoods) {
+  const existingNames = new Set(s.savedFoods.map((f) => f.name));
+  for (const f of STARTER_FOODS) {
+    if (existingNames.has(f.name)) continue;
     s.savedFoods.push({
       id: newId(s),
       name: f.name,
@@ -127,14 +85,51 @@ function seed(): Store {
       is_meal: f.isMeal,
     });
   }
+}
+
+function seed(): Store {
+  const s: Store = {
+    planVersion: PLAN_VERSION,
+    nextId: 1,
+    targets: { ...DEFAULT_TARGETS },
+    templates: [],
+    templateExercises: [],
+    sessions: [],
+    sets: [],
+    savedFoods: [],
+    foodLogs: [],
+  };
+  populateStarterPlan(s);
   return s;
+}
+
+function migrateIfNeeded(s: Store): void {
+  if ((s.planVersion ?? 1) >= PLAN_VERSION) return;
+
+  // Upgrade v1 generic Push/Pull/Legs + 2200/150 defaults to personalized Recomp + Mobility plan
+  s.targets = { ...DEFAULT_TARGETS };
+
+  const legacyIds = new Set(
+    s.templates.filter((t) => LEGACY_TEMPLATE_NAMES.has(t.name)).map((t) => t.id)
+  );
+  s.templates = s.templates.filter((t) => !legacyIds.has(t.id));
+  s.templateExercises = s.templateExercises.filter((e) => !legacyIds.has(e.template_id));
+  s.savedFoods = s.savedFoods.filter((f) => !LEGACY_FOOD_NAMES.has(f.name));
+
+  populateStarterPlan(s);
+  s.planVersion = PLAN_VERSION;
 }
 
 function load(): Store {
   if (store) return store;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    store = raw ? (JSON.parse(raw) as Store) : seed();
+    if (raw) {
+      store = JSON.parse(raw) as Store;
+      migrateIfNeeded(store);
+    } else {
+      store = seed();
+    }
   } catch {
     store = seed();
   }
@@ -145,12 +140,29 @@ function load(): Store {
 // Kept async so the API matches the native SQLite implementation.
 export async function getDb(): Promise<void> {
   load();
-  // Ask the browser not to evict our data under storage pressure (best effort).
   try {
     await navigator.storage?.persist?.();
   } catch {
     // ignore
   }
+}
+
+export async function resetToRecommendedPlan(): Promise<void> {
+  const s = load();
+  s.targets = { ...DEFAULT_TARGETS };
+  const starterTplNames = new Set([
+    ...LEGACY_TEMPLATE_NAMES,
+    ...STARTER_TEMPLATES.map((t) => t.name),
+  ]);
+  const removeIds = new Set(
+    s.templates.filter((t) => starterTplNames.has(t.name)).map((t) => t.id)
+  );
+  s.templates = s.templates.filter((t) => !removeIds.has(t.id));
+  s.templateExercises = s.templateExercises.filter((e) => !removeIds.has(e.template_id));
+  s.savedFoods = s.savedFoods.filter((f) => !LEGACY_FOOD_NAMES.has(f.name));
+  populateStarterPlan(s);
+  s.planVersion = PLAN_VERSION;
+  persist();
 }
 
 // --- Settings / Targets ---
@@ -186,7 +198,7 @@ export async function getWorkoutTemplates(): Promise<WorkoutTemplate[]> {
 export async function createWorkoutTemplate(
   name: string,
   notes: string,
-  exercises: { name: string; default_sets: number; default_reps: number }[]
+  exercises: { name: string; cue?: string; default_sets: number; default_reps: number }[]
 ): Promise<number> {
   const s = load();
   const tplId = newId(s);
@@ -197,6 +209,7 @@ export async function createWorkoutTemplate(
       id: newId(s),
       template_id: tplId,
       name: ex.name.trim(),
+      cue: ex.cue?.trim() || '',
       default_sets: ex.default_sets || 3,
       default_reps: ex.default_reps || 10,
       order_index: i,
@@ -253,6 +266,34 @@ function withSets(s: Store, sessions: Omit<WorkoutSession, 'sets'>[]): WorkoutSe
     ...sess,
     sets: s.sets.filter((st) => st.session_id === sess.id).sort((a, b) => a.id - b.id),
   }));
+}
+
+export async function getLastSetsForExercises(
+  exerciseNames: string[]
+): Promise<Record<string, { weight_kg: number; reps: number }[]>> {
+  const s = load();
+  const wanted = new Set(exerciseNames);
+  const result: Record<string, { weight_kg: number; reps: number }[]> = {};
+  const orderedSessions = s.sessions
+    .slice()
+    .sort((a, b) => b.date_str.localeCompare(a.date_str) || b.id - a.id);
+
+  for (const sess of orderedSessions) {
+    if (Object.keys(result).length >= wanted.size) break;
+    const sessSets = s.sets
+      .filter((st) => st.session_id === sess.id && wanted.has(st.exercise_name))
+      .sort((a, b) => a.set_number - b.set_number || a.id - b.id);
+    for (const st of sessSets) {
+      if (result[st.exercise_name]) continue;
+      const allForEx = sessSets
+        .filter((x) => x.exercise_name === st.exercise_name)
+        .map((x) => ({ weight_kg: x.weight_kg, reps: x.reps }));
+      if (allForEx.length > 0) {
+        result[st.exercise_name] = allForEx;
+      }
+    }
+  }
+  return result;
 }
 
 export async function getWorkoutSessionsByDate(dateStr: string): Promise<WorkoutSession[]> {
@@ -376,6 +417,7 @@ export async function exportAllData(): Promise<string> {
 export async function importAllData(json: string): Promise<void> {
   const data = parseBackup(json);
   const s: Store = {
+    planVersion: PLAN_VERSION,
     nextId: 1,
     targets: data.targets,
     templates: [],
@@ -394,6 +436,7 @@ export async function importAllData(json: string): Promise<void> {
         id: newId(s),
         template_id: tplId,
         name: e.name,
+        cue: e.cue ?? '',
         default_sets: e.default_sets,
         default_reps: e.default_reps,
         order_index: e.order_index ?? i,

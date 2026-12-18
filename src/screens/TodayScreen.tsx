@@ -17,6 +17,7 @@ import {
   getWorkoutSessionsByDate,
   importAllData,
   exportAllData,
+  resetToRecommendedPlan,
   updateUserTargets,
 } from '../db/database';
 import { canPickBackupFile, pickBackupFile, saveBackup } from '../utils/backupIO';
@@ -32,9 +33,14 @@ import {
 interface TodayScreenProps {
   refreshKey: number;
   onNavigateTab: (tab: 'today' | 'gym' | 'diet') => void;
+  onPlanReset?: () => void;
 }
 
-export default function TodayScreen({ refreshKey, onNavigateTab }: TodayScreenProps) {
+export default function TodayScreen({
+  refreshKey,
+  onNavigateTab,
+  onPlanReset,
+}: TodayScreenProps) {
   const today = getTodayDateStr();
   const [summary, setSummary] = useState<DailyNutritionSummary>({
     calories: 0,
@@ -43,16 +49,16 @@ export default function TodayScreen({ refreshKey, onNavigateTab }: TodayScreenPr
     fat_g: 0,
   });
   const [targets, setTargets] = useState<UserTargets>({
-    dailyCalories: 2200,
-    dailyProtein: 150,
+    dailyCalories: 2100,
+    dailyProtein: 100,
   });
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [foodLogs, setFoodLogs] = useState<FoodLog[]>([]);
 
   // Edit targets modal
   const [showTargetsModal, setShowTargetsModal] = useState(false);
-  const [calInput, setCalInput] = useState('2200');
-  const [proInput, setProInput] = useState('150');
+  const [calInput, setCalInput] = useState('2100');
+  const [proInput, setProInput] = useState('100');
   const [pasteBackup, setPasteBackup] = useState('');
 
   const runImport = (json: string) => {
@@ -113,11 +119,26 @@ export default function TodayScreen({ refreshKey, onNavigateTab }: TodayScreenPr
   }, [loadData, refreshKey]);
 
   const handleSaveTargets = async () => {
-    const cal = parseInt(calInput, 10) || 2200;
-    const pro = parseInt(proInput, 10) || 150;
+    const cal = parseInt(calInput, 10) || 2100;
+    const pro = parseInt(proInput, 10) || 100;
     await updateUserTargets({ dailyCalories: cal, dailyProtein: pro });
     setShowTargetsModal(false);
     await loadData();
+  };
+
+  const handleResetPlan = () => {
+    confirmAction(
+      'Reload Recomp Plan?',
+      'Restores the 4-day Strength + Mobility routines, peanut-free starter foods, and 2,100 kcal / 100g protein targets. Your logged history is kept.',
+      'Reload Plan',
+      async () => {
+        await resetToRecommendedPlan();
+        setShowTargetsModal(false);
+        await loadData();
+        onPlanReset?.();
+        notify('Recomp & Mobility plan loaded');
+      }
+    );
   };
 
   const calRemaining = Math.max(0, targets.dailyCalories - summary.calories);
@@ -127,9 +148,11 @@ export default function TodayScreen({ refreshKey, onNavigateTab }: TodayScreenPr
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
       <View style={styles.topRow}>
-        <View>
+        <View style={{ flex: 1, paddingRight: 8 }}>
           <Text style={styles.screenTitle}>Today</Text>
-          <Text style={styles.screenSubtitle}>{today}</Text>
+          <Text style={styles.screenSubtitle}>
+            {today} · Recomp (30–60m Strength + Back/Hamstring Care)
+          </Text>
         </View>
         <Pressable style={styles.iconBtn} onPress={() => setShowTargetsModal(true)}>
           <Ionicons name="options-outline" size={20} color={colors.text} />
@@ -306,6 +329,16 @@ export default function TodayScreen({ refreshKey, onNavigateTab }: TodayScreenPr
                   <Text style={styles.backupBtnText}>Import</Text>
                 </Pressable>
               </View>
+
+              <Pressable
+                style={[styles.backupBtn, { marginTop: spacing.sm, flex: 0 }]}
+                onPress={handleResetPlan}
+              >
+                <Ionicons name="refresh-outline" size={16} color={colors.success} />
+                <Text style={[styles.backupBtnText, { color: colors.success }]}>
+                  Reload 4-Day Recomp & Stretch Plan
+                </Text>
+              </Pressable>
             </View>
           </View>
         </View>

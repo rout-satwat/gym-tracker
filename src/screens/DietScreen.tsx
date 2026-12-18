@@ -25,10 +25,11 @@ import { DailyNutritionSummary, FoodLog, SavedFood, UserTargets } from '../types
 import { confirmAction, notify } from '../utils/dialog';
 
 interface DietScreenProps {
+  refreshKey?: number;
   onDietUpdated?: () => void;
 }
 
-export default function DietScreen({ onDietUpdated }: DietScreenProps) {
+export default function DietScreen({ refreshKey, onDietUpdated }: DietScreenProps) {
   const today = getTodayDateStr();
   const [summary, setSummary] = useState<DailyNutritionSummary>({
     calories: 0,
@@ -37,8 +38,8 @@ export default function DietScreen({ onDietUpdated }: DietScreenProps) {
     fat_g: 0,
   });
   const [targets, setTargets] = useState<UserTargets>({
-    dailyCalories: 2200,
-    dailyProtein: 150,
+    dailyCalories: 2100,
+    dailyProtein: 100,
   });
   const [savedFoods, setSavedFoods] = useState<SavedFood[]>([]);
   const [todayLogs, setTodayLogs] = useState<FoodLog[]>([]);
@@ -82,7 +83,7 @@ export default function DietScreen({ onDietUpdated }: DietScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [today]);
+  }, [today, refreshKey]);
 
   const handleQuickLog = async () => {
     if (!name.trim()) {
@@ -162,7 +163,9 @@ export default function DietScreen({ onDietUpdated }: DietScreenProps) {
       keyboardShouldPersistTaps="handled"
     >
       <Text style={styles.screenTitle}>Diet</Text>
-      <Text style={styles.screenSubtitle}>Quick-log custom foods & one-tap saved meals</Text>
+      <Text style={styles.screenSubtitle}>
+        2,100 kcal · 100g protein · 100% peanut-free staples
+      </Text>
 
       {/* Daily Progress Summary */}
       <View style={styles.card}>

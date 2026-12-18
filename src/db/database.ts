@@ -10,6 +10,14 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { BackupData, parseBackup } from './backup';
+import {
+  DEFAULT_TARGETS,
+  LEGACY_FOOD_NAMES,
+  LEGACY_TEMPLATE_NAMES,
+  PLAN_VERSION,
+  STARTER_FOODS,
+  STARTER_TEMPLATES,
+} from './starterData';
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 
@@ -25,6 +33,33 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
   dbInstance = await SQLite.openDatabaseAsync('gym_diet_tracker.db');
   await initDatabase(dbInstance);
   return dbInstance;
+}
+
+async function insertStarterPlan(db: SQLite.SQLiteDatabase): Promise<void> {
+  for (const tpl of STARTER_TEMPLATES) {
+    const res = await db.runAsync(
+      `INSERT INTO workout_templates (name, notes) VALUES (?, ?)`,
+      [tpl.name, tpl.notes]
+    );
+    const tplId = res.lastInsertRowId;
+    for (let i = 0; i < tpl.exercises.length; i++) {
+      const ex = tpl.exercises[i];
+      await db.runAsync(
+        `INSERT INTO template_exercises (template_id, name, cue, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?, ?)`,
+        [tplId, ex.name, ex.cue, ex.sets, ex.reps, i]
+      );
+    }
+  }
+
+  const existing = await db.getAllAsync<{ name: string }>(`SELECT name FROM saved_foods`);
+  const existingNames = new Set(existing.map((r) => r.name));
+  for (const f of STARTER_FOODS) {
+    if (existingNames.has(f.name)) continue;
+    await db.runAsync(
+      `INSERT INTO saved_foods (name, calories, protein_g, carbs_g, fat_g, is_meal) VALUES (?, ?, ?, ?, ?, ?)`,
+      [f.name, f.cal, f.p, f.c, f.f, f.isMeal ? 1 : 0]
+    );
+  }
 }
 
 async function initDatabase(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -48,6 +83,7 @@ async function initDatabase(db: SQLite.SQLiteDatabase): Promise<void> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       template_id INTEGER NOT NULL,
       name TEXT NOT NULL,
+      cue TEXT DEFAULT '',
       default_sets INTEGER NOT NULL DEFAULT 3,
       default_reps INTEGER NOT NULL DEFAULT 10,
       order_index INTEGER NOT NULL DEFAULT 0,
@@ -97,84 +133,60 @@ async function initDatabase(db: SQLite.SQLiteDatabase): Promise<void> {
     );
   `);
 
-  // Seed default targets and starter templates/foods once
-  const seeded = await db.getFirstAsync<{ value: string }>(
-    `SELECT value FROM settings WHERE key = 'seeded'`
-  );
+  // Ensure `cue` column exists for databases created on v1
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(template_exercises)`);
+  if (!cols.some((c) => c.name === 'cue')) {
+    await db.execAsync(`ALTER TABLE template_exercises ADD COLUMN cue TEXT DEFAULT ''`);
+  }
 
-  if (!seeded) {
+  const versionRow = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM settings WHERE key = 'plan_version'`
+  );
+  const currentVersion = Number(versionRow?.value ?? 0);
+
+  if (currentVersion < PLAN_VERSION) {
     await db.runAsync(
-      `INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_calories', '2200'), ('daily_protein', '150'), ('seeded', '1')`
+      `INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_calories', ?), ('daily_protein', ?), ('seeded', '1'), ('plan_version', ?)`,
+      [
+        String(DEFAULT_TARGETS.dailyCalories),
+        String(DEFAULT_TARGETS.dailyProtein),
+        String(PLAN_VERSION),
+      ]
     );
 
-    // Starter Push/Pull/Legs templates
-    const starterTemplates = [
-      {
-        name: 'Push Day',
-        notes: 'Chest, shoulders, triceps',
-        exercises: [
-          { name: 'Barbell Bench Press', sets: 3, reps: 8 },
-          { name: 'Incline Dumbbell Press', sets: 3, reps: 10 },
-          { name: 'Overhead Press', sets: 3, reps: 8 },
-          { name: 'Lateral Raises', sets: 3, reps: 15 },
-          { name: 'Tricep Rope Pushdown', sets: 3, reps: 12 },
-        ],
-      },
-      {
-        name: 'Pull Day',
-        notes: 'Back, rear delts, biceps',
-        exercises: [
-          { name: 'Pull-Ups / Lat Pulldown', sets: 3, reps: 10 },
-          { name: 'Barbell Row', sets: 3, reps: 8 },
-          { name: 'Seated Cable Row', sets: 3, reps: 12 },
-          { name: 'Face Pulls', sets: 3, reps: 15 },
-          { name: 'Dumbbell Bicep Curl', sets: 3, reps: 12 },
-        ],
-      },
-      {
-        name: 'Leg Day',
-        notes: 'Quads, hamstrings, calves',
-        exercises: [
-          { name: 'Barbell Back Squat', sets: 3, reps: 8 },
-          { name: 'Romanian Deadlift', sets: 3, reps: 10 },
-          { name: 'Leg Press', sets: 3, reps: 12 },
-          { name: 'Leg Curl', sets: 3, reps: 12 },
-          { name: 'Standing Calf Raise', sets: 4, reps: 15 },
-        ],
-      },
-    ];
-
-    for (const tpl of starterTemplates) {
-      const res = await db.runAsync(
-        `INSERT INTO workout_templates (name, notes) VALUES (?, ?)`,
-        [tpl.name, tpl.notes]
-      );
-      const tplId = res.lastInsertRowId;
-      for (let i = 0; i < tpl.exercises.length; i++) {
-        const ex = tpl.exercises[i];
-        await db.runAsync(
-          `INSERT INTO template_exercises (template_id, name, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?)`,
-          [tplId, ex.name, ex.sets, ex.reps, i]
-        );
-      }
+    for (const legacyTpl of LEGACY_TEMPLATE_NAMES) {
+      await db.runAsync(`DELETE FROM workout_templates WHERE name = ?`, [legacyTpl]);
+    }
+    for (const legacyFood of LEGACY_FOOD_NAMES) {
+      await db.runAsync(`DELETE FROM saved_foods WHERE name = ?`, [legacyFood]);
     }
 
-    // Starter saved foods & meals
-    const starterFoods = [
-      { name: 'Whey Protein Shake (1 scoop)', cal: 120, p: 24, c: 3, f: 1, isMeal: 0 },
-      { name: 'Chicken Breast (150g cooked)', cal: 248, p: 46, c: 0, f: 5, isMeal: 0 },
-      { name: '3 Whole Eggs', cal: 210, p: 18, c: 2, f: 15, isMeal: 0 },
-      { name: 'Oats, Whey & Banana Bowl', cal: 460, p: 32, c: 64, f: 8, isMeal: 1 },
-      { name: 'Chicken & Rice Bowl', cal: 580, p: 50, c: 68, f: 10, isMeal: 1 },
-    ];
-
-    for (const f of starterFoods) {
-      await db.runAsync(
-        `INSERT INTO saved_foods (name, calories, protein_g, carbs_g, fat_g, is_meal) VALUES (?, ?, ?, ?, ?, ?)`,
-        [f.name, f.cal, f.p, f.c, f.f, f.isMeal]
-      );
-    }
+    await insertStarterPlan(db);
   }
+}
+
+export async function resetToRecommendedPlan(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_calories', ?), ('daily_protein', ?), ('plan_version', ?)`,
+    [
+      String(DEFAULT_TARGETS.dailyCalories),
+      String(DEFAULT_TARGETS.dailyProtein),
+      String(PLAN_VERSION),
+    ]
+  );
+
+  const starterTplNames = [
+    ...LEGACY_TEMPLATE_NAMES,
+    ...STARTER_TEMPLATES.map((t) => t.name),
+  ];
+  for (const name of starterTplNames) {
+    await db.runAsync(`DELETE FROM workout_templates WHERE name = ?`, [name]);
+  }
+  for (const legacyFood of LEGACY_FOOD_NAMES) {
+    await db.runAsync(`DELETE FROM saved_foods WHERE name = ?`, [legacyFood]);
+  }
+  await insertStarterPlan(db);
 }
 
 // --- Settings / Targets ---
@@ -186,8 +198,8 @@ export async function getUserTargets(): Promise<UserTargets> {
   );
   const map = new Map(rows.map((r) => [r.key, r.value]));
   return {
-    dailyCalories: Number(map.get('daily_calories') ?? 2200),
-    dailyProtein: Number(map.get('daily_protein') ?? 150),
+    dailyCalories: Number(map.get('daily_calories') ?? DEFAULT_TARGETS.dailyCalories),
+    dailyProtein: Number(map.get('daily_protein') ?? DEFAULT_TARGETS.dailyProtein),
   };
 }
 
@@ -207,7 +219,7 @@ export async function getWorkoutTemplates(): Promise<WorkoutTemplate[]> {
     `SELECT id, name, notes FROM workout_templates ORDER BY id ASC`
   );
   const exercises = await db.getAllAsync<TemplateExercise>(
-    `SELECT id, template_id, name, default_sets, default_reps, order_index FROM template_exercises ORDER BY order_index ASC, id ASC`
+    `SELECT id, template_id, name, cue, default_sets, default_reps, order_index FROM template_exercises ORDER BY order_index ASC, id ASC`
   );
 
   return templates.map((t) => ({
@@ -219,7 +231,7 @@ export async function getWorkoutTemplates(): Promise<WorkoutTemplate[]> {
 export async function createWorkoutTemplate(
   name: string,
   notes: string,
-  exercises: { name: string; default_sets: number; default_reps: number }[]
+  exercises: { name: string; cue?: string; default_sets: number; default_reps: number }[]
 ): Promise<number> {
   const db = await getDb();
   const res = await db.runAsync(
@@ -231,8 +243,8 @@ export async function createWorkoutTemplate(
     const ex = exercises[i];
     if (!ex.name.trim()) continue;
     await db.runAsync(
-      `INSERT INTO template_exercises (template_id, name, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?)`,
-      [tplId, ex.name.trim(), ex.default_sets || 3, ex.default_reps || 10, i]
+      `INSERT INTO template_exercises (template_id, name, cue, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?, ?)`,
+      [tplId, ex.name.trim(), ex.cue?.trim() || '', ex.default_sets || 3, ex.default_reps || 10, i]
     );
   }
   return tplId;
@@ -267,6 +279,29 @@ export async function saveWorkoutSession(
     );
   }
   return sessionId;
+}
+
+export async function getLastSetsForExercises(
+  exerciseNames: string[]
+): Promise<Record<string, { weight_kg: number; reps: number }[]>> {
+  if (exerciseNames.length === 0) return {};
+  const sessions = await getRecentWorkoutSessions(25);
+  const wanted = new Set(exerciseNames);
+  const result: Record<string, { weight_kg: number; reps: number }[]> = {};
+
+  for (const sess of sessions) {
+    if (Object.keys(result).length >= wanted.size) break;
+    for (const st of sess.sets) {
+      if (!wanted.has(st.exercise_name) || result[st.exercise_name]) continue;
+      const allForEx = sess.sets
+        .filter((x) => x.exercise_name === st.exercise_name)
+        .map((x) => ({ weight_kg: x.weight_kg, reps: x.reps }));
+      if (allForEx.length > 0) {
+        result[st.exercise_name] = allForEx;
+      }
+    }
+  }
+  return result;
 }
 
 export async function getWorkoutSessionsByDate(dateStr: string): Promise<WorkoutSession[]> {
@@ -462,8 +497,12 @@ export async function importAllData(json: string): Promise<void> {
     `);
 
     await db.runAsync(
-      `INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_calories', ?), ('daily_protein', ?), ('seeded', '1')`,
-      [String(data.targets.dailyCalories), String(data.targets.dailyProtein)]
+      `INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_calories', ?), ('daily_protein', ?), ('seeded', '1'), ('plan_version', ?)`,
+      [
+        String(data.targets.dailyCalories),
+        String(data.targets.dailyProtein),
+        String(PLAN_VERSION),
+      ]
     );
 
     for (const t of data.templates) {
@@ -475,8 +514,15 @@ export async function importAllData(json: string): Promise<void> {
       for (let i = 0; i < exercises.length; i++) {
         const e = exercises[i];
         await db.runAsync(
-          `INSERT INTO template_exercises (template_id, name, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?)`,
-          [res.lastInsertRowId, e.name, e.default_sets, e.default_reps, e.order_index ?? i]
+          `INSERT INTO template_exercises (template_id, name, cue, default_sets, default_reps, order_index) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            res.lastInsertRowId,
+            e.name,
+            e.cue ?? '',
+            e.default_sets,
+            e.default_reps,
+            e.order_index ?? i,
+          ]
         );
       }
     }

@@ -37,10 +37,18 @@ function MainApp() {
 
       <View style={styles.content}>
         {activeTab === 'today' && (
-          <TodayScreen refreshKey={refreshKey} onNavigateTab={setActiveTab} />
+          <TodayScreen
+            refreshKey={refreshKey}
+            onNavigateTab={setActiveTab}
+            onPlanReset={triggerRefresh}
+          />
         )}
-        {activeTab === 'gym' && <GymScreen onWorkoutSaved={triggerRefresh} />}
-        {activeTab === 'diet' && <DietScreen onDietUpdated={triggerRefresh} />}
+        {activeTab === 'gym' && (
+          <GymScreen refreshKey={refreshKey} onWorkoutSaved={triggerRefresh} />
+        )}
+        {activeTab === 'diet' && (
+          <DietScreen refreshKey={refreshKey} onDietUpdated={triggerRefresh} />
+        )}
       </View>
 
       <View style={styles.tabBar}>

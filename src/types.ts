@@ -7,6 +7,7 @@ export interface TemplateExercise {
   id: number;
   template_id: number;
   name: string;
+  cue?: string;
   default_sets: number;
   default_reps: number;
   order_index: number;
